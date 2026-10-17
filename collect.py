@@ -111,8 +111,11 @@ def collect_day(db, target_date):
     """Collect one day's top articles into the database."""
     date_key = target_date.isoformat()
     
-    # Check if already collected
-    existing = db.execute("SELECT 1 FROM collection_log WHERE date = ?", (date_key,)).fetchone()
+    # Check if already collected. A 'no_data' row means Wikimedia had not yet
+    # published that day's dump — allow a later retry so the day is not lost.
+    existing = db.execute(
+        "SELECT 1 FROM collection_log WHERE date = ? AND error IS NULL", (date_key,)
+    ).fetchone()
     if existing:
         print(f"  Already collected {date_key}, skipping")
         return 0
