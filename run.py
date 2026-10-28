@@ -40,12 +40,23 @@ def main():
 
     # Publish refreshed dashboard data to Cloudflare KV — the Worker serves
     # from KV, not from this disk, so nothing is live until this runs.
-    run_step("PUBLISH", ["push_to_kv.py", "spikes.json", "history.json", "context-data.json"])
-    
+    # GUARD (2026-10-19): never publish a payload with zero spikes. Wikimedia's
+    # top-pageviews dumps lag 2-3 days, so a run against a day that 404s still
+    # writes a 0-spike spikes.json — publishing it blanked wikispike.xyz on
+    # 2026-10-18. Skipping leaves the last good KV payload live instead.
     spikes_json = PROJECT_DIR / "dashboard" / "spikes.json"
+    data = json.loads(spikes_json.read_text()) if spikes_json.exists() else {}
+    spikes = data.get("spikes") or []
+    if spikes:
+        if not run_step("PUBLISH", ["push_to_kv.py", "spikes.json", "history.json", "context-data.json"]):
+            success = False
+    else:
+        print("\n  SKIP PUBLISH: spikes.json has 0 spikes (upstream lag?) — "
+              "live KV payload left intact, not blanked.")
+        print(f"  payload date: {data.get('date')}  fetched_at: {data.get('fetched_at')}")
+        success = False
+
     if spikes_json.exists():
-        data = json.loads(spikes_json.read_text())
-        spikes = data.get("spikes", [])
         
         high = [s for s in spikes if s["spike_tier"] == "high"]
         med = [s for s in spikes if s["spike_tier"] == "med"]
@@ -61,7 +72,7 @@ def main():
             for s in spikes[:5]:
                 print(f"    {s['spike_multiple']}× — {s['article']} ({s['views_fmt']}, baseline ~{s['baseline_30d']:,})")
         else:
-            print(f"\n  📡 All quiet — no anomalous spikes detected.")
+            print(f"\n  📡 No spikes in payload — check upstream lag before calling it 'all quiet'.")
         
         return 0 if success else 1
     
