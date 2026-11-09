@@ -161,6 +161,38 @@ def backfill(db, days=30):
     return total
 
 
+# Wikimedia top-pageviews dumps lag 2-3 days, and a missed cron never inserts
+# a row at all. The daily path only asks for yesterday, so without this window
+# a no_data day (or a skipped cron) becomes a permanent hole in daily_views
+# and every baseline. 7 days covers the lag plus one missed run.
+GAP_LOOKBACK_DAYS = 7
+
+
+def retry_recent_gaps(db, lookback=GAP_LOOKBACK_DAYS):
+    """Re-fetch recent days that are missing or still logged as no_data.
+
+    Successfully collected days (collection_log.error IS NULL) are skipped.
+    Returns (date_key, article_count) for each day actually retried.
+    """
+    today = date.today()
+    recovered = []
+    for i in range(2, lookback + 1):
+        target = today - timedelta(days=i)
+        date_key = target.isoformat()
+        row = db.execute(
+            "SELECT error FROM collection_log WHERE date = ?", (date_key,)
+        ).fetchone()
+        if row is not None and row[0] is None:
+            continue
+        label = "missing" if row is None else row[0]
+        print(f"  Retrying gap {date_key} ({label})...")
+        count = collect_day(db, target)
+        recovered.append((date_key, count))
+        if i < lookback:
+            time.sleep(0.5)
+    return recovered
+
+
 def main():
     init_db(get_db())  # Initialize schema
     db = get_db()
@@ -173,11 +205,21 @@ def main():
         print(f"Done! Collected {total} articles across {days} days.")
         return
     
-    # Default: collect yesterday
+    # Default: collect yesterday, then heal any recent gap the calendar has
+    # already moved past. collect_day itself retries a no_data row; this loop
+    # is what actually calls it again.
     yesterday = date.today() - timedelta(days=1)
     print(f"Collecting top articles for {yesterday}...")
     count = collect_day(db, yesterday)
     print(f"Done! Collected {count} articles for {yesterday}.")
+
+    gaps = retry_recent_gaps(db)
+    filled = [d for d, n in gaps if n]
+    pending = [d for d, n in gaps if not n]
+    if filled:
+        print(f"  Recovered previously missing days: {', '.join(filled)}")
+    if pending:
+        print(f"  Still unpublished: {', '.join(pending)}")
     
     db.close()
 
